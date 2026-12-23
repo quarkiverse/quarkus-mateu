@@ -1,9 +1,11 @@
 package io.quarkiverse.mateu.deployment;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 
 import org.jboss.jandex.AnnotationInstance;
 import org.jboss.jandex.AnnotationTarget;
@@ -16,6 +18,7 @@ import org.jboss.jandex.Type;
 import org.jboss.logging.Logger;
 
 import io.quarkiverse.mateu.runtime.MateuBuildTimeConfig;
+import io.quarkiverse.mateu.runtime.graal.MateuRuntimeInitializationFeature;
 import io.quarkus.arc.deployment.UnremovableBeanBuildItem;
 import io.quarkus.arc.deployment.ValidationPhaseBuildItem.ValidationErrorBuildItem;
 import io.quarkus.arc.processor.BuiltinScope;
@@ -24,12 +27,14 @@ import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.builditem.ApplicationIndexBuildItem;
 import io.quarkus.deployment.builditem.CombinedIndexBuildItem;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
+import io.quarkus.deployment.builditem.GeneratedResourceBuildItem;
 import io.quarkus.deployment.builditem.IndexDependencyBuildItem;
+import io.quarkus.deployment.builditem.NativeImageFeatureBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageProxyDefinitionBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourceBundleBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourcePatternsBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
-import io.quarkus.deployment.builditem.nativeimage.RuntimeInitializedClassBuildItem;
+import io.quarkus.deployment.pkg.steps.NativeOrNativeSourcesBuild;
 
 class MateuProcessor {
 
@@ -174,11 +179,12 @@ class MateuProcessor {
      * indexed by Mateu's indexer, {@code META-INF/mateu/ui-registrations}). Applications are small;
      * the cost is a larger image, not a broken screen.
      */
-    @BuildStep
+    @BuildStep(onlyIf = NativeOrNativeSourcesBuild.class)
     void nativeImage(CombinedIndexBuildItem combinedIndex, ApplicationIndexBuildItem applicationIndex,
             BuildProducer<NativeImageResourcePatternsBuildItem> resources,
             BuildProducer<NativeImageProxyDefinitionBuildItem> proxies,
-            BuildProducer<RuntimeInitializedClassBuildItem> runtimeInit,
+            BuildProducer<NativeImageFeatureBuildItem> features,
+            BuildProducer<GeneratedResourceBuildItem> generatedResources,
             BuildProducer<NativeImageResourceBundleBuildItem> bundles,
             BuildProducer<ReflectiveClassBuildItem> reflection) {
         ClassLoader loader = Thread.currentThread().getContextClassLoader();
@@ -198,7 +204,7 @@ class MateuProcessor {
         // RequestOverride wraps the request in a JDK proxy of HttpRequest
         proxies.produce(new NativeImageProxyDefinitionBuildItem("io.mateu.uidl.interfaces.HttpRequest"));
 
-        Set<String> classes = new java.util.TreeSet<>();
+        Set<String> classes = new TreeSet<>();
         for (ClassInfo type : applicationIndex.getIndex().getKnownClasses()) {
             classes.add(type.name().toString());
         }
@@ -224,9 +230,10 @@ class MateuProcessor {
         // caches, idempotency tables…): initialized at build time, that state would be frozen into the
         // image heap. They initialize at run time. Only the classes Mateu SHIPS (from the index) — the
         // beans ArC generates in the same packages must stay build-time initialized.
+        Set<String> runtimeInitialized = new TreeSet<>();
         for (String name : resolvable) {
             if (name.startsWith("io.mateu.")) {
-                runtimeInit.produce(new RuntimeInitializedClassBuildItem(name));
+                runtimeInitialized.add(name);
             }
         }
         // An application class holding a Mateu object in a STATIC field (the controllers Mateu's
@@ -237,9 +244,12 @@ class MateuProcessor {
                     .anyMatch(f -> java.lang.reflect.Modifier.isStatic(f.flags())
                             && f.type().name().toString().startsWith("io.mateu."));
             if (holdsMateuState) {
-                runtimeInit.produce(new RuntimeInitializedClassBuildItem(type.name().toString()));
+                runtimeInitialized.add(type.name().toString());
             }
         }
+        generatedResources.produce(new GeneratedResourceBuildItem(MateuRuntimeInitializationFeature.CLASSES,
+                String.join("\n", runtimeInitialized).getBytes(StandardCharsets.UTF_8)));
+        features.produce(new NativeImageFeatureBuildItem(MateuRuntimeInitializationFeature.class));
         // Arrays created reflectively (Array.newInstance): commons-beanutils' ConvertUtilsBean, which
         // Mateu's type coercion uses, builds an array converter for each of these types when it
         // starts; Mateu's own coercion builds arrays of the app's types for array fields.
