@@ -1,3 +1,4 @@
 :project-version: ${release.current-version}
+:mateu-version: ${mateu.version}
 
 :examples-dir: ./../examples/

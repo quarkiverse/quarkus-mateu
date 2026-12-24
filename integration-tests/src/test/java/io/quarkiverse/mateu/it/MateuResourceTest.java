@@ -137,4 +137,54 @@ public class MateuResourceTest {
                 .statusCode(200)
                 .body(containsString("Catalogue from YAML"));
     }
+
+    private static String uploadTicket() {
+        String screen = given().contentType(ContentType.JSON)
+                .body(rq("", "{}"))
+                .when().post("/documents/mateu/v3/sync/_no_route")
+                .then()
+                .statusCode(200)
+                .extract().asString();
+        var matcher = java.util.regex.Pattern.compile("\"uploadTicket\",\\s*\"value\":\\s*\"([^\"]+)\"").matcher(screen);
+        org.junit.jupiter.api.Assertions.assertTrue(matcher.find(), "the file field carries its ticket: " + screen);
+        return matcher.group(1);
+    }
+
+    @Test
+    public void uploadsAFileToTheApplicationsStorage() {
+        given().contentType("text/plain")
+                .header("X-Mateu-Upload-Ticket", uploadTicket())
+                .header("X-Mateu-File-Name", "notes.txt")
+                .body("hello")
+                .when().post("/mateu/v3/upload")
+                .then()
+                .statusCode(200)
+                .body(containsString("notes.txt"));
+    }
+
+    @Test
+    public void refusesAFileLargerThanTheFieldAllows() {
+        given().contentType("text/plain")
+                .header("X-Mateu-Upload-Ticket", uploadTicket())
+                .header("X-Mateu-File-Name", "notes.txt")
+                .body("x".repeat(2000))
+                .when().post("/mateu/v3/upload")
+                .then()
+                .statusCode(413);
+    }
+
+    @Test
+    public void streamsTheProgressOfALongTask() {
+        given().contentType(ContentType.JSON)
+                .accept("text/event-stream")
+                .body(rq("index", "{}"))
+                .when().post("/documents/mateu/v3/sse/_no_route")
+                .then()
+                .statusCode(200)
+                .contentType(startsWith("text/event-stream"))
+                .body(startsWith("data:"))
+                .body(containsString("Page 1"))
+                .body(containsString("Page 3"))
+                .body(containsString("3 pages indexed"));
+    }
 }
